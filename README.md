@@ -28,32 +28,62 @@ use Webshr\WpUpdateSdk\Updater;
 use Webshr\WpUpdateSdk\Updater;
 
 require __DIR__ . '/vendor/autoload.php';
+require __DIR__ . '/vendor/webshr/wp-update-sdk/register.php';
 
-$updater = new Updater(
-    'my-plugin',
-    'https://updates.example.com',
-    [
-        'file'          => __FILE__,
-        'option_prefix' => 'my_plugin',
-    ],
+add_action(
+    'plugins_loaded',
+    static function (): void {
+        $updater = new Updater(
+            'my-plugin',
+            'https://updates.example.com',
+            [
+                'file'          => __FILE__,
+                'option_prefix' => 'my_plugin',
+            ],
+        );
+
+        $updater->settings()->add_page( [
+            'type'        => 'submenu',
+            'parent_slug' => 'options-general.php',
+            'page_title'  => 'My Plugin Updates',
+            'menu_title'  => 'My Plugin Updates',
+            'menu_slug'   => 'my-plugin-updates',
+        ] );
+
+        $updater->run();
+    },
 );
-
-$updater->settings()->add_page( [
-    'type'        => 'submenu',
-    'parent_slug' => 'options-general.php',
-    'page_title'  => 'My Plugin Updates',
-    'menu_title'  => 'My Plugin Updates',
-    'menu_slug'   => 'my-plugin-updates',
-] );
-
-$updater->run();
 ```
 
-Without a settings page the whole setup is one statement:
+Without a settings page the setup inside the callback is one statement:
 
 ```php
 ( new Updater( 'my-plugin', 'https://updates.example.com', [ 'file' => __FILE__, 'option_prefix' => 'my_plugin' ] ) )->run();
 ```
+
+### Several Plugins With The SDK On One Site
+
+Every plugin bundles its own copy of the SDK, and all copies share one namespace, so PHP loads whichever copy it finds first and every plugin then runs that copy. If that copy is an old one, a plugin written against a newer version breaks.
+
+Add one line after your autoload require:
+
+```php
+require __DIR__ . '/vendor/autoload.php';
+require __DIR__ . '/vendor/webshr/wp-update-sdk/register.php';
+```
+
+Each copy that includes `register.php` announces its version. The newest announced copy serves all SDK classes for the request, in any plugin load order. Copies older than 0.3.0 cannot announce themselves and always lose against one that does.
+
+Two rules make this work:
+
+- **Use the SDK on `plugins_loaded` or later, never while your main plugin file is being included.** The first use of an SDK class picks the copy for the whole request. Plugins that load after yours have not announced their copy yet at include time, so an older copy would be picked. `uninstall.php` and a theme's `functions.php` are fine, because all active plugins are loaded by then.
+- **Always add the line.** A plugin without it keeps working as before, but its copy does not take part: it never wins, even when it is the newest.
+
+A plugin on the site that still uses an SDK copy older than 0.3.0 while its main file is being included, and that loads before yours, still locks in its old copy. That plugin has to be updated.
+
+### Backward Compatibility
+
+Because the newest copy also serves plugins written against older versions, the public API stays backward compatible from 0.3.0 on: no public method, constructor argument, hook or stored option is removed or changes its meaning. A breaking change ships under a new namespace, not as a new major version in `Webshr\WpUpdateSdk`.
 
 `run()` registers the hooks once per instance. Calling it again does nothing.
 
@@ -90,6 +120,7 @@ if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
 }
 
 require __DIR__ . '/vendor/autoload.php';
+require __DIR__ . '/vendor/webshr/wp-update-sdk/register.php';
 
 \Webshr\WpUpdateSdk\Updater::uninstall( 'my-plugin', 'my_plugin' );
 ```
@@ -102,6 +133,7 @@ When you already hold an updater instance, `$updater->delete_data()` does the sa
 use Webshr\WpUpdateSdk\Updater;
 
 require get_template_directory() . '/vendor/autoload.php';
+require get_template_directory() . '/vendor/webshr/wp-update-sdk/register.php';
 
 $updater = new Updater(
     get_stylesheet(),
@@ -219,5 +251,6 @@ src/Client.php      HTTP transport
 src/License.php     Optional license lifecycle
 src/Settings.php    Optional update settings screen
 src/Updater.php     Public SDK facade and WordPress update integration
+register.php        Announces this copy's version so the newest copy on a site is loaded
 composer.json       Package metadata and autoload rules
 ```
