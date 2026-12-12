@@ -30,24 +30,51 @@ final class Updater {
 
     private string $cache_key;
 
+    private bool $has_registered_hooks = false;
+
     /**
      * Create an updater instance.
      *
      * @param string               $slug Project slug.
      * @param string               $server_url Update server base URL.
-     * @param array<string, mixed> $args Updater arguments.
+     * @param array<string, mixed> $args {
+     *     Updater arguments.
+     *
+     *     @type string $file          Absolute path of the main plugin file, or of the theme's style.css.
+     *                                 Supplies `project` and `version` when those are not given.
+     *     @type string $project       Plugin basename or theme stylesheet as WordPress knows it.
+     *     @type string $version       Installed version.
+     *     @type string $type          `plugin` (default) or `theme`.
+     *     @type string $option_prefix Prefix of the stored option. Default `wp_update_sdk`.
+     * }
      */
     public function __construct( string $slug, string $server_url, array $args = [] ) {
+        $file                     = (string) ( $args['file'] ?? '' );
+        $type                     = (string) ( $args['type'] ?? 'plugin' );
         $this->slug               = sanitize_key( $slug );
         $this->server_url         = rtrim( $server_url, '/' );
         $this->client             = new Client( $this->server_url );
-        $this->project_identifier = (string) ( $args['project'] ?? $this->slug );
-        $this->version            = (string) ( $args['version'] ?? '0.0.0' );
-        $type                     = (string) ( $args['type'] ?? 'plugin' );
         $this->type               = in_array( $type, [ 'plugin', 'theme' ], true ) ? $type : 'plugin';
+        $this->project_identifier = (string) ( $args['project'] ?? $this->project_from_file( $file ) );
+        $this->version            = (string) ( $args['version'] ?? $this->version_from_file( $file ) );
 
         $this->set_option_prefix( (string) ( $args['option_prefix'] ?? 'wp_update_sdk' ) );
-        $this->refresh_cache_key();
+    }
+
+    /**
+     * Delete everything the SDK stored for a project, without needing an updater instance.
+     *
+     * Deletes from the current site only.
+     *
+     * @param string $slug          Project slug as passed to the constructor.
+     * @param string $option_prefix The `option_prefix` constructor argument.
+     */
+    public static function uninstall( string $slug, string $option_prefix = 'wp_update_sdk' ): void {
+        self::delete_stored_data( self::build_option_name( $slug, $option_prefix ) );
+    }
+
+    public function delete_data(): void {
+        self::delete_stored_data( $this->option_name() );
     }
 
     public function server_url(): string {
@@ -64,8 +91,8 @@ final class Updater {
 
     public function set_option_prefix( string $option_prefix ): void {
         $this->option_prefix = sanitize_key( $option_prefix );
-        $this->activation    = new Activation( sanitize_key( $this->option_prefix . '_' . $this->slug ) );
-        $this->refresh_cache_key();
+        $this->activation    = new Activation( self::build_option_name( $this->slug, $this->option_prefix ) );
+        $this->cache_key     = self::metadata_cache_key( $this->option_name() );
     }
 
     public function client(): Client {
@@ -102,6 +129,12 @@ final class Updater {
     }
 
     public function run(): void {
+        if ( $this->has_registered_hooks ) {
+            return;
+        }
+
+        $this->has_registered_hooks = true;
+
         if ( 'plugin' === $this->type ) {
             $this->register_plugin_hooks();
         }
@@ -162,7 +195,6 @@ final class Updater {
         }
 
         $this->activation->save( array_merge( $this->state(), [ 'channel' => $channel ] ) );
-        $this->refresh_cache_key();
     }
 
     /**
@@ -312,11 +344,6 @@ final class Updater {
     }
 
     public function purge_metadata_cache(): void {
-        $previous_cache_key = $this->cache_key;
-
-        $this->refresh_cache_key();
-
-        delete_site_transient( $previous_cache_key );
         delete_site_transient( $this->cache_key );
     }
 
@@ -369,7 +396,12 @@ final class Updater {
             return false;
         }
 
-        $versionInfo = get_site_transient( $this->cache_key );
+        $cached = get_site_transient( $this->cache_key );
+        if ( ! is_array( $cached ) || ( $cached['signature'] ?? '' ) !== $this->metadata_cache_signature() ) {
+            return false;
+        }
+
+        $versionInfo = $cached['version_info'] ?? false;
 
         return is_object( $versionInfo ) ? $versionInfo : false;
     }
@@ -379,7 +411,14 @@ final class Updater {
             return;
         }
 
-        set_site_transient( $this->cache_key, $value, 3 * HOUR_IN_SECONDS );
+        set_site_transient(
+            $this->cache_key,
+            [
+                'signature'    => $this->metadata_cache_signature(),
+                'version_info' => $value,
+            ],
+            3 * HOUR_IN_SECONDS,
+        );
     }
 
     /**
@@ -463,27 +502,57 @@ final class Updater {
         return false;
     }
 
-    private function refresh_cache_key(): void {
-        $this->cache_key = 'wp_update_sdk_' . md5( $this->metadata_cache_signature() );
+    private function project_from_file( string $file ): string {
+        if ( '' === $file ) {
+            return $this->slug;
+        }
+
+        return 'theme' === $this->type ? basename( dirname( $file ) ) : plugin_basename( $file );
+    }
+
+    private function version_from_file( string $file ): string {
+        if ( '' === $file ) {
+            return '0.0.0';
+        }
+
+        $version = (string) ( get_file_data( $file, [ 'Version' => 'Version' ] )['Version'] ?? '' );
+
+        return '' !== $version ? $version : '0.0.0';
+    }
+
+    private static function build_option_name( string $slug, string $option_prefix ): string {
+        return sanitize_key( sanitize_key( $option_prefix ) . '_' . sanitize_key( $slug ) );
+    }
+
+    private static function metadata_cache_key( string $option_name ): string {
+        return $option_name . '_metadata';
+    }
+
+    private static function delete_stored_data( string $option_name ): void {
+        ( new Activation( $option_name ) )->delete();
+        delete_transient( $option_name . '_notice' );
+        delete_site_transient( self::metadata_cache_key( $option_name ) );
     }
 
     private function metadata_cache_signature(): string {
         $state = $this->state();
 
-        return implode(
-            '|',
-            [
-                $this->server_url,
-                $this->slug,
-                $this->project_identifier ?? '',
-                $this->version ?? '',
-                $this->type ?? '',
-                $this->channel(),
-                (string) ( $state['license_key'] ?? '' ),
-                (string) ( $state['activation_id'] ?? '' ),
-                (string) ( $state['site_url'] ?? '' ),
-                (string) ( $state['status'] ?? '' ),
-            ],
+        return md5(
+            implode(
+                '|',
+                [
+                    $this->server_url,
+                    $this->slug,
+                    $this->project_identifier,
+                    $this->version,
+                    $this->type,
+                    $this->channel(),
+                    (string) ( $state['license_key'] ?? '' ),
+                    (string) ( $state['activation_id'] ?? '' ),
+                    (string) ( $state['site_url'] ?? '' ),
+                    (string) ( $state['status'] ?? '' ),
+                ],
+            ),
         );
     }
 }

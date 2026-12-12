@@ -33,9 +33,8 @@ $updater = new Updater(
     'my-plugin',
     'https://updates.example.com',
     [
-        'project' => 'my-plugin/my-plugin.php',
-        'version' => '1.0.0',
-        'type'    => 'plugin',
+        'file'          => __FILE__,
+        'option_prefix' => 'my_plugin',
     ],
 );
 
@@ -50,6 +49,14 @@ $updater->settings()->add_page( [
 $updater->run();
 ```
 
+Without a settings page the whole setup is one statement:
+
+```php
+( new Updater( 'my-plugin', 'https://updates.example.com', [ 'file' => __FILE__, 'option_prefix' => 'my_plugin' ] ) )->run();
+```
+
+`run()` registers the hooks once per instance. Calling it again does nothing.
+
 ### Constructor Arguments
 
 ```php
@@ -57,13 +64,37 @@ $updater = new Updater(
     'my-plugin',
     'https://updates.example.com',
     [
-        'project'       => 'my-plugin/my-plugin.php', // Plugin file or theme stylesheet.
-        'version'       => '1.0.0',
+        'file'          => __FILE__, // Main plugin file, or the theme's style.css.
+        'project'       => 'my-plugin/my-plugin.php', // Optional. Overrides the value read from `file`.
+        'version'       => '1.0.0', // Optional. Overrides the value read from `file`.
         'type'          => 'plugin', // plugin or theme.
         'option_prefix' => 'wp_update_sdk', // Optional.
     ],
 );
 ```
+
+`file` is the absolute path of the main plugin file, or of the theme's `style.css`. The SDK reads two values from it:
+
+- `project`: `plugin_basename( $file )` for a plugin, the theme's folder name for a theme. Because it comes from the real path, updates are still offered when the folder is renamed on a site.
+- `version`: the `Version` header of the file, or `0.0.0` when the header is missing.
+
+An explicit `project` or `version` always wins. Without `file`, `project` falls back to the slug and `version` to `0.0.0`.
+
+### Uninstall
+
+Remove everything the SDK stored (activation state, settings notice, cached metadata) from `uninstall.php`. Pass the same slug and `option_prefix` as in the constructor:
+
+```php
+if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
+    exit;
+}
+
+require __DIR__ . '/vendor/autoload.php';
+
+\Webshr\WpUpdateSdk\Updater::uninstall( 'my-plugin', 'my_plugin' );
+```
+
+When you already hold an updater instance, `$updater->delete_data()` does the same. Both delete from the current site only.
 
 ## Theme Usage
 
@@ -72,15 +103,12 @@ use Webshr\WpUpdateSdk\Updater;
 
 require get_template_directory() . '/vendor/autoload.php';
 
-$theme = wp_get_theme();
-
 $updater = new Updater(
     get_stylesheet(),
     'https://updates.example.com',
     [
-        'project' => get_stylesheet(),
-        'version' => $theme->get( 'Version' ),
-        'type'    => 'theme',
+        'file' => get_stylesheet_directory() . '/style.css',
+        'type' => 'theme',
     ],
 );
 
@@ -122,7 +150,7 @@ $updater->license()->check();
 $updater->license()->deactivate();
 ```
 
-Every license request (`activate`, `deactivate`, `check`) also sends `installed_version`, taken from the `version` constructor argument, so the update server can log which release each site runs.
+Every license request (`activate`, `deactivate`, `check`) also sends `installed_version`, taken from the `version` constructor argument or the `Version` header of `file`, so the update server can log which release each site runs.
 
 ## Settings Page
 

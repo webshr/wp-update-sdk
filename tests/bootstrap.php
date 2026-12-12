@@ -237,7 +237,51 @@ if ( ! function_exists( 'get_bloginfo' ) ) {
 if ( ! function_exists( 'plugin_basename' ) ) {
     function plugin_basename ( string $file ) : string
     {
-        return $file;
+        return basename( dirname( $file ) ) . '/' . basename( $file );
+    }
+}
+
+if ( ! function_exists( 'get_file_data' ) ) {
+    /**
+     * @param array<string, string> $default_headers
+     * @return array<string, string>
+     */
+    function get_file_data ( string $file, array $default_headers ) : array
+    {
+        $contents = (string) file_get_contents( $file );
+        $headers  = [];
+
+        foreach ( $default_headers as $field => $header ) {
+            $is_found          = preg_match( '/^[ \t\/*#@]*' . preg_quote( $header, '/' ) . ':(.*)$/mi', $contents, $match );
+            $headers[ $field ] = $is_found === 1 ? trim( $match[1] ) : '';
+        }
+
+        return $headers;
+    }
+}
+
+if ( ! function_exists( 'get_transient' ) ) {
+    function get_transient ( string $transient ) : mixed
+    {
+        return $GLOBALS['wp_update_sdk_transients'][ $transient ] ?? false;
+    }
+}
+
+if ( ! function_exists( 'set_transient' ) ) {
+    function set_transient ( string $transient, mixed $value, int $expiration = 0 ) : bool
+    {
+        $GLOBALS['wp_update_sdk_transients'][ $transient ] = $value;
+
+        return true;
+    }
+}
+
+if ( ! function_exists( 'delete_transient' ) ) {
+    function delete_transient ( string $transient ) : bool
+    {
+        unset( $GLOBALS['wp_update_sdk_transients'][ $transient ] );
+
+        return true;
     }
 }
 
@@ -282,6 +326,7 @@ $GLOBALS['wp_update_sdk_options']         = [];
 $GLOBALS['wp_update_sdk_http_queue']      = [];
 $GLOBALS['wp_update_sdk_last_request']    = null;
 $GLOBALS['wp_update_sdk_site_transients'] = [];
+$GLOBALS['wp_update_sdk_transients']      = [];
 $GLOBALS['wp_update_sdk_hooks']           = [
     'filters' => [],
     'actions' => [],

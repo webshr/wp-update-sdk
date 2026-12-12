@@ -9,17 +9,14 @@ use Webshr\WpUpdateSdk\Updater;
 
 require_once __DIR__ . '/../vendor/autoload.php';
 
-$wpus_example_plugin_header = get_file_data( __FILE__, [ 'Version' => 'Version' ] );
-define( 'WPUS_EXAMPLE_PLUGIN_VERSION', $wpus_example_plugin_header['Version'] );
 define( 'WPUS_EXAMPLE_PLUGIN_LICENSE_KEY', 'your-license-key-here' );
 
 $wpus_example_plugin_updater = new Updater(
     'example-plugin',
     'https://updates.example.com',
     [
-        'project' => 'example-plugin/example-plugin.php',
-        'version' => WPUS_EXAMPLE_PLUGIN_VERSION,
-        'type'    => 'plugin',
+        'file' => __FILE__,
+        'type' => 'plugin',
     ],
 );
 
